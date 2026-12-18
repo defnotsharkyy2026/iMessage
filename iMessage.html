@@ -1440,19 +1440,61 @@ async function start(make,local=false){
  voice.connect({NAME:prefix+me}).catch(()=>say('Peer connection failed'))
  voice.peer.on('connection',bind)
  voice.peer.on('error',e=>say('Connection failed • '+e.type))
- setInterval(()=>{$('status').textContent=voice.isConnected()?'Online':'Offline • '+voice.getStatus()},1200)
- setInterval(refresh,45000);setInterval(()=>write(1,me+'|'+Date.now()).catch(e=>say(e.message)),3600000)
+ startPresence()
+ setInterval(refresh,45000)
  }
  render();draw()
  }catch(e){$('err').textContent=e.message}finally{busy=false}
+}
+const lastPing=new Map()
+function online(id,now=Date.now()){
+ const age=now-lastPing.get(id)
+ return age>=0&&age<10000
+}
+function updatePresence(){
+ const now=Date.now()
+ const status=voice.isConnected()&&online(me,now)?'Online':'Offline'
+ if($('status').textContent!==status)$('status').textContent=status
+ for(const el of $('list').querySelectorAll('[data-contact]')){
+  const id=el.dataset.contact,live=online(id,now)
+  const label=(live?'Online':'Offline')+(unread[id]?' · New message':'')+(names[id]?' · '+id:'')
+  if(el.textContent!==label){el.textContent=label;el.style.color=live?'#087a68':'#647089'}
+ }
+}
+function recordPings(rows,now=Date.now()){
+ for(const row of rows){
+  const [id,t]=row.split('|')
+  if(/^IM-[A-F0-9]{12}$/.test(id)&&/^\d{13}$/.test(t)&&+t<=now&&now-t<10000&&+t>(lastPing.get(id)||0))lastPing.set(id,+t)
+ }
+}
+function startPresence(){
+ let reading=false,sending=false
+ async function ping(){
+  if(sending||!voice.isConnected())return
+  sending=true
+  try{await sheets.write2Sheet({URL:base+g[1],COL:'record',DATA:me+'|'+Date.now()})}finally{sending=false}
+ }
+ async function poll(){
+  if(reading)return
+  reading=true
+  try{recordPings(await read(1))}catch{}finally{reading=false;updatePresence()}
+ }
+ voice.peer.on('open',ping)
+ if(voice.isConnected())ping()
+ poll();updatePresence()
+ setInterval(ping,4000)
+ setInterval(poll,2500)
+ setInterval(updatePresence,200)
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){updatePresence();poll()}})
 }
 async function refresh(){try{let a=active(...await Promise.all([read(0),read(1)]));if(!a.includes(me))return location.reload();people=a;render()}catch(e){say(e.message)}}
 function render(){
  $('list').replaceChildren()
  for(let id of people.filter(x=>x!==me&&(nameOf(x)+' '+x).toLowerCase().includes($('find').value.trim().toLowerCase()))){
  let btn=document.createElement('button'),icon=document.createElement('i'),label=document.createElement('b'),sub=document.createElement('small')
- btn.className='person '+(id===selected?'active':'');icon.textContent=(names[id]||id.slice(-2)).slice(0,2).toUpperCase();label.textContent=nameOf(id);sub.textContent=unread[id]?'New message':names[id]?id:'Live chat';label.append(sub);btn.append(icon,label);btn.onclick=()=>openChat(id);$('list').append(btn)
+ btn.className='person '+(id===selected?'active':'');icon.textContent=(names[id]||id.slice(-2)).slice(0,2).toUpperCase();label.textContent=nameOf(id);sub.dataset.contact=id;sub.textContent=preview?'Local preview':'Offline';label.append(sub);btn.append(icon,label);btn.onclick=()=>openChat(id);$('list').append(btn)
  }
+ if(!preview)updatePresence()
  if(!$('list').children.length)$('list').textContent='No matching IDs'
 }
 function openChat(id){selected=id;unread[id]=false;$('app').className='chat';$('msg').value='';say('Online only · No saved history');render();draw()}
